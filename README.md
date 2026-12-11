@@ -15,6 +15,8 @@ Author: **[loamranger1313](https://github.com/loamranger1313)** · License: MIT
 - **Works with no keys, or any subset of keys.** Missing-key sources are reported, not fatal.
 - **Automatic pivoting** (`--pivot N`, up to 3 hops): extracts emails, phones, usernames, domains, IPs and names from results, dedupes them, skips junk and generic values (role/noreply addresses, example.com, big providers and platforms, CDN/cloud IP ranges, private IPs, toll-free numbers...), tracks what was already queried, and caps pivots per hop to protect quotas.
 - **Quota-aware:** scarce free tiers are skipped on pivot hops unless you pass `--pivot-full`, and a source that reports a quota/rate-limit error is not called again during the run. Every report ends with a per-source call table.
+- **Entity connection map:** `graph.html` (interactive, offline), plus `graph.graphml` and `graph.json` for Gephi / yEd / Maltego. See [Entity connection map](#entity-connection-map-graphhtml).
+- **Runs on Linux, macOS and Windows** (see [Windows install](#windows-install)).
 - **Reports:** `reports/<type>_<value>_<timestamp>/` containing `summary.md` (status table, per-source findings, pivot tree + Mermaid graph, call summary), `raw/<source>.json` for every source, `meta.json`, and `pivots/` sub-reports.
 - **Secrets stay out of reports:** key values are scrubbed from saved output.
 - **Easy to extend:** every source is a small decorated function in `sources.d/`. Drop in a file, done.
@@ -39,6 +41,34 @@ cp keys.env.example keys.env
 chmod 600 keys.env
 # edit keys.env and paste the keys you have
 ```
+
+## Windows install
+
+Native Windows works (Python 3.10+; CI runs Windows with Python 3.12). Two ways:
+
+**Option A: one script (PowerShell)**
+
+```powershell
+git clone https://github.com/loamranger1313/PivotHound.git
+cd PivotHound
+powershell -ExecutionPolicy Bypass -File .\install.ps1            # add -Extras (holehe/Sherlock/Maigret/user-scanner) and/or -Image
+```
+
+**Option B: by hand**
+
+```powershell
+winget install Python.Python.3.12                                  # or python.org (tick "Add python.exe to PATH")
+git clone https://github.com/loamranger1313/PivotHound.git; cd PivotHound
+py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt                                    # optional: -r requirements-extra.txt -r requirements-image.txt
+copy keys.env.example keys.env                                     # then edit keys.env in Notepad (all keys are optional)
+python pivothound.py username octocat --pivot 0                    # `py pivothound.py ...` works too
+start (Get-ChildItem reports | Sort-Object LastWriteTime | Select-Object -Last 1).FullName   # open the report folder, then graph.html
+```
+
+Notes: keys are also read from `%APPDATA%\pivothound\keys.env`; run `$env:PIVOTHOUND_KEYS="NUL"` for a no-keys run. Reports and files are written as UTF-8 and the console is switched to UTF-8 automatically. `chmod 600` has no effect on Windows, so keep `keys.env` in your user profile. Image mode: install `exiftool.exe` from <https://exiftool.org> (rename `exiftool(-k).exe` to `exiftool.exe`, keep its `exiftool_files` folder, add it to PATH or set `$env:EXIFTOOL`); without it Pillow's EXIF reader is used. Tesseract (optional OCR) is found in `C:\Program Files\Tesseract-OCR`. The optional tools run as `python -m <tool>` and need nothing on PATH. Very long report paths can hit the 260-character limit: use a short `--out C:\ph`.
+
+**WSL alternative:** `wsl --install -d Ubuntu`, then follow the Linux steps above inside Ubuntu (exiftool: `sudo apt install libimage-exiftool-perl`; open `graph.html` from Windows at `\\wsl$\Ubuntu\home\<you>\PivotHound\reports`).
 
 ## Keys
 
@@ -96,6 +126,7 @@ The last line printed is the report directory. Add `--print` to also print `summ
 | `--image PATH_OR_URL` | Image mode (see below). Same as `image PATH_OR_URL`. |
 | `--image-url URL` | Public URL of a *local* `--image` file, so the reverse-image engines can fetch it. |
 | `--no-reverse` / `--no-cloud` | Image mode: skip the reverse-image engines / never upload the image to a cloud labeler. |
+| `--no-graph` | Do not write `graph.html` / `graph.graphml` / `graph.json`. |
 | `--no-extra-tools` | Skip the optional third-party tools (holehe, Sherlock, Maigret, user-scanner). |
 | `--us-args "FLAGS"` | user-scanner flags (default `-v -t 20 -d 7`; env `USER_SCANNER_ARGS`). |
 | `--tool-timeout SECS` | Wall-clock cap per third-party tool (see [Optional tools](#optional-tools-holehe-sherlock-maigret-user-scanner)). |
@@ -173,6 +204,28 @@ What it does, in the order of the report:
 **What it deliberately does not do.** PivotHound does **not identify people by face.** There is no face recognition, no face search (PimEyes, FaceCheck.id and similar are not used), no face embeddings and no face matching, and the vision prompts tell the models not to identify or describe people beyond how many are visible. Pictures of people are analysed only for non-identifying context: metadata, text, objects, scene and location clues. This is a design decision, not a missing feature, and it will not be added.
 
 Image mode does not pivot automatically (apart from the GPS lookup above). Use leads from the OCR/QR/EXIF sections as inputs to other lookups yourself.
+
+## Entity connection map (`graph.html`)
+
+Every run writes an interactive map of everything it found, built from the data the run already has (pivot tree, the identifiers the pivot engine saw but did not follow, and each lookup's structured results). Nothing is queried again.
+
+![PivotHound entity map of a GitHub test handle (octocat), no keys](docs/images/graph-demo.png)
+
+*Demo: `python pivothound.py username octocat --pivot 0` with no keys, view filtered to confirmed hits (the "Likely" and "Not followed" boxes unticked). Gold star = the target; teal hexagons = accounts confirmed by site_probe / Sherlock / Maigret / user-scanner.*
+
+| File | Use |
+|---|---|
+| `graph.html` | Self-contained and offline (vis-network is inlined; no CDN, no network). Open it in any browser. |
+| `graph.graphml` | Import into Gephi, yEd or Maltego. Node attributes: label, type, confidence, score, hop, sources, URLs, details. |
+| `graph.json` | `{"meta", "nodes", "edges"}` for your own tooling. |
+
+* **Nodes:** the target (large gold star, glowing border) and emails, usernames, domains, IPs, phones, names, accounts/sites, breaches, images and locations. Color and shape show the type.
+* **Edges** are labeled with the source or tool that produced them (click one to see all producers and the reason).
+* **Confidence:** thick white border = *confirmed* (the seed, strongly corroborated pivots, accounts confirmed by two tools or by profile data); thin border = *likely*; dashed and faded = *not followed* (candidates below the pivot threshold or over the cap); dashed red and very faded = *unreliable* (a site that also answers "yes" for a random control account, or is on the `fp_sites.txt` denylist). **Unreliable nodes are hidden by default**; tick "show unreliable" to see them.
+* **Interaction:** drag, zoom, physics on/off, "Layout by hop" (rows by pivot depth), search box (matches value, source, URL and details, and keeps their neighbours visible), filters by entity type, confidence and maximum hop. Clicking a node opens a side panel with its sources, clickable URLs, details, confidence and connections.
+* **Pivot hops** are shown as depth (the hop filter, the "Layout by hop" rows, and `hop N` in the panel); the seed is always visible.
+* `--no-graph` skips the three files. The Markdown report links `graph.html` at the top and keeps the static Mermaid pivot tree.
+* Library: [vis-network](third_party/vis-network/README.md) 9.1.9 (Apache-2.0 OR MIT, license files kept in `third_party/vis-network/`).
 
 ## Optional tools (holehe, Sherlock, Maigret, user-scanner)
 

@@ -18,6 +18,7 @@ Options:
   --socrata-q TERMS / --socrata-dataset domain/id [--socrata-where SOQL]   optional Socrata discovery / dataset query
   --company        extra context for `name` lookups (PDL)
   --no-extra-tools / --tool-timeout SECS / --us-args "FLAGS" / --maigret-top N / --maigret-full / --nsfw / --loud   optional tools: sherlock, maigret, user-scanner, holehe (requirements-extra.txt)
+  --no-graph       skip graph.html / graph.graphml / graph.json (entity connection map written to every report folder)
   --only a,b / --skip a,b   run / skip sources by name prefix
   --list-sources   print every registered source with its type, keys and key status, then exit
   --print          print summary.md at the end
@@ -32,6 +33,7 @@ from osintlib import SOURCES, Ctx, SourceError, QUOTA_WORDS, scrub, KEYS, summar
 import pivot as P
 import variants as V
 import imagemode as IM
+import graphmap as GM
 
 VERSION = "1.1.0"
 
@@ -99,7 +101,7 @@ def exec_src(src, ctx):
     except Exception as e:
         return done("error", f"{type(e).__name__}: {e}")
 
-def sanitize(v): return re.sub(r"[^A-Za-z0-9._@+-]+", "_", v).strip("_")[:60]
+def sanitize(v): return re.sub(r"[^A-Za-z0-9._@+-]+", "_", v).strip("_. ")[:60] or "x"   # safe on Windows too (no : * ? " < > | or trailing dot)
 
 def lookup(typ, val, outdir, opts, lite=False):
     """Run every registered source for one target. Returns (results, meta)."""
@@ -115,7 +117,7 @@ def lookup(typ, val, outdir, opts, lite=False):
             if d is not None: results[name] = d; ctx.results[name] = d
             blob = d if d is not None else {"status": m["status"], "detail": m.get("detail")}
             if m["status"] != "nokey":
-                open(os.path.join(rawdir, f"{sanitize(name)}.json"), "w").write(scrub(json.dumps(blob, indent=2, default=str)))
+                open(os.path.join(rawdir, f"{sanitize(name)}.json"), "w", encoding="utf-8").write(scrub(json.dumps(blob, indent=2, default=str)))
             if not opts.get("quiet") and m["status"] != "nokey":
                 print(f"    [{m['status']:7}] {name}" + (f" - {m['detail'][:80]}" if m.get("detail") and m["status"] != "ok" else ""), file=sys.stderr)
     with cf.ThreadPoolExecutor(10) as ex:
@@ -142,6 +144,10 @@ def redact(text):
         if n: REDACT_COUNT[label] = REDACT_COUNT.get(label, 0) + n
     return text
 
+def redact_quiet(text):
+    for _label, rx, rep in REDACTIONS: text = rx.sub(rep, text)
+    return text
+
 def build_redactions(addr, aliases, dob, target=""):
     REDACTIONS.clear()
     if addr:
@@ -165,7 +171,7 @@ def write_summary(path, typ, val, results, meta, extra_head=(), extra_tail=()):
     ran = {n: m for n, m in meta.items() if m["status"] != "nokey"}
     ok = [n for n, m in ran.items() if m["status"] in ("ok", "no_data")]
     nokey = [n for n, m in meta.items() if m["status"] == "nokey"]
-    L_ = [f"# OSINT report: {typ} `{val}`", f"_Generated {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')} ET (America/New_York)_", "",
+    L_ = [f"# OSINT report: {typ} `{val}`", f"_Generated {datetime.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}_", "",
           f"**Sources answered:** {len(ok)}/{len(ran)} attempted." + (f" {len(nokey)} more are wired but have no key yet ({', '.join(sorted(nokey))[:300]})." if nokey else ""), ""]
     L_ += list(extra_head)
     L_ += ["## Source status", "", status_table(ran), ""]
@@ -183,7 +189,7 @@ def write_summary(path, typ, val, results, meta, extra_head=(), extra_tail=()):
     if REDACTIONS and REDACT_COUNT.get("_noted") is None: pass
     txt = redact("\n".join(L_))
     if REDACTIONS and REDACT_COUNT: txt += "\n\n_Redacted in this summary (supplied context is used for scoring only): " + ", ".join(f"{k} x{v}" for k, v in REDACT_COUNT.items()) + ". Raw JSON files are not redacted._\n"
-    open(path, "w").write(scrub(txt))
+    open(path, "w", encoding="utf-8").write(scrub(txt))
 
 def run(typ, val, opts, pivot_depth, cap, full, min_conf=P.MIN_CONF_DEFAULT):
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -280,11 +286,23 @@ def run(typ, val, opts, pivot_depth, cap, full, min_conf=P.MIN_CONF_DEFAULT):
     for n in nodes:
         if n["parent"] is not None: mer.append(f'  n{n["parent"]} -->|{n["via"].split(" ")[0]}| n{n["id"]}')
     head = []
+    graph_info = None
+    if not opts.get("no_graph"):
+        try:
+            gr = GM.build(typ, val, nodes, all_res, dropped_all, var_rows, redact=redact_quiet, min_conf=min_conf, pivot_depth=pivot_depth)
+            GM.write(outdir, gr, scrub); graph_info = gr["meta"]["counts"]
+            print(f"[graph] {graph_info['nodes']} nodes, {graph_info['edges']} edges -> {os.path.join(outdir, 'graph.html')}", file=sys.stderr)
+        except Exception as e:   # the map is a convenience: never fail the lookup because of it
+            print(f"[graph] skipped: {type(e).__name__}: {e}", file=sys.stderr)
+    if graph_info:
+        head += [f"**Entity connection map:** [graph.html](graph.html) (open in a browser; works offline) - {graph_info['nodes']} nodes, {graph_info['edges']} edges "
+                 f"({graph_info['confirmed']} confirmed, {graph_info['likely']} likely, {graph_info['low']} not followed, {graph_info['unreliable']} unreliable, hidden by default). "
+                 "Also exported as [graph.graphml](graph.graphml) (Gephi / yEd / Maltego) and [graph.json](graph.json).", ""]
     if typ == "image":
         head += IM.head(opts["img"], results, geo_line)
         if geo_sub: head += ["GPS pivot report (reverse geocode, nearby street imagery, Wi-Fi, sunrise/sunset...): [pivots/gps_latlon/summary.md](pivots/gps_latlon/summary.md)", ""]
     if pivot_depth and len(nodes) > 1:
-        head += [f"## Pivot tree (depth {pivot_depth}, cap {cap}/hop, {len(nodes)-1} pivots)", "", "```text", *tree, "```", "", "```mermaid", *mer, "```", "",
+        head += [f"## Pivot tree (depth {pivot_depth}, cap {cap}/hop, {len(nodes)-1} pivots)", "", "```text", *tree, "```", "", "Static diagram of the same pivot tree (the interactive map is graph.html):", "", "```mermaid", *mer, "```", "",
                  "Pivot reports: " + ", ".join(f"[{n['type']} {n['value'][:30]}](pivots/{os.path.basename(n['dir'])}/summary.md)" for n in nodes[1:]), ""]
     elif pivot_depth:
         head += ["## Pivot tree", "", f"No identifier reached the pivot confidence threshold ({min_conf}).", ""]
@@ -344,6 +362,7 @@ def main():
     ap.add_argument("--image", metavar="PATH_OR_URL", help="image lookup: EXIF/XMP/IPTC, hashes, OCR, QR, reverse image search, cloud labelers. Never identifies people by face")
     ap.add_argument("--image-url", metavar="URL", help="public URL of the local --image file (needed for reverse-image engines; they cannot read local files)")
     ap.add_argument("--no-reverse", action="store_true", help="image mode: skip reverse-image search engines"); ap.add_argument("--no-cloud", action="store_true", help="image mode: skip cloud labeler/OCR APIs (the image is never uploaded)")
+    ap.add_argument("--no-graph", action="store_true", help="do not write graph.html / graph.graphml / graph.json (the entity connection map)")
     ap.add_argument("--no-extra-tools", action="store_true", help="skip the optional third-party tools (sherlock, maigret, user-scanner, holehe)")
     ap.add_argument("--tool-timeout", type=int, metavar="SECS", help="wall-clock cap per third-party tool (defaults: user-scanner 3600, maigret 900 / 3600 with --maigret-full, sherlock 900, holehe 300)")
     ap.add_argument("--us-args", metavar="FLAGS", help='user-scanner flags (default "-v -t 20 -d 7": verbose, 20s request timeout, 7s delay between targets); env USER_SCANNER_ARGS. Add --allow-loud to include its password-reset-style modules')
@@ -386,11 +405,11 @@ def main():
             else: ap.error("--dob must be YYYY-MM-DD, MM/DD/YYYY or YYYY")
     build_redactions(a.addr, aliases, dob, a.value or "")
     opts = {"aliases": aliases, "dob": dob, "addr": a.addr, "locs": locs, "variants": not a.no_variants, "variant_cap": max(0, a.variant_cap), "variant_seeds": [x.strip() for x in (a.variant_seeds or "").split(",") if x.strip()], "socrata_q": a.socrata_q, "socrata_dataset": a.socrata_dataset, "socrata_where": a.socrata_where, "loc": locs[0] if locs else None, "image_url": a.image_url, "no_reverse": a.no_reverse, "no_cloud": a.no_cloud, "company": a.company, "only": a.only.split(",") if a.only else None, "skip": a.skip.split(",") if a.skip else None}
-    opts.update(no_extra_tools=a.no_extra_tools, tool_timeout=a.tool_timeout, us_args=a.us_args, maigret_top=a.maigret_top, maigret_full=a.maigret_full, nsfw=a.nsfw, loud=a.loud, no_fp_control=a.no_fp_control)
+    opts.update(no_extra_tools=a.no_extra_tools, tool_timeout=a.tool_timeout, us_args=a.us_args, maigret_top=a.maigret_top, maigret_full=a.maigret_full, nsfw=a.nsfw, loud=a.loud, no_fp_control=a.no_fp_control, no_graph=a.no_graph)
     outdir, nodes, calls = run(a.type, a.value, opts, depth, max(1, a.pivot_cap), a.pivot_full, a.pivot_min_conf)
     print("\n".join(c for c in calls if c.startswith("|") or c.startswith("**") or c.startswith("Quota") or c.startswith("Scarce")), file=sys.stderr)
     print(outdir)
-    if a.print: print(open(os.path.join(outdir, "summary.md")).read())
+    if a.print: print(open(os.path.join(outdir, "summary.md"), encoding="utf-8").read())
 
 if __name__ == "__main__":
     main()
