@@ -1,0 +1,6 @@
+# Optional third-party OSINT tools. Every one is optional: when missing, its source reports "skipped" and the rest of the lookup is unaffected.
+#   pip install -r requirements-extra.txt          (on Kali: use a venv or `pipx`/`--break-system-packages` as you prefer)
+holehe            # email: which sites an e-mail is registered on (python API, in-process)
+sherlock-project  # username: ~400 sites
+maigret           # username: ~3000 sites (default top 500; --maigret-full for all)
+user-scanner>=1.5.2.7   # username (~2500 modules) and e-mail (~220 modules); github.com/kaifcodec/user-scanner (tested with 1.5.2.7)

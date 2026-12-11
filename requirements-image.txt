@@ -1,0 +1,7 @@
+# Optional extras for `--image` mode (everything degrades gracefully when missing):
+Pillow>=10          # image decoding, fallback EXIF/IPTC/XMP reader, hashes
+imagehash>=4.3      # perceptual hashes (phash/dhash/ahash/whash/colorhash)
+piexif>=1.1         # embedded-thumbnail / maker-note detection in the Pillow fallback
+rapidocr-onnxruntime>=1.2   # local OCR, pure pip, bundled models (alternative: apt install tesseract-ocr)
+# QR decoding uses the opencv that rapidocr-onnxruntime installs.
+# exiftool is the best metadata engine: `sudo apt install libimage-exiftool-perl` (or set EXIFTOOL=/path/to/exiftool)

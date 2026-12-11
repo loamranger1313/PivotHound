@@ -1,0 +1,9 @@
+# Denylist of site modules that give false positives (e.g. a tool update starts answering "registered" for every e-mail).
+# Entries here are moved to `unreliable_check` in reports: never confirmed, never pivoted. Edit freely; the file ships empty.
+# One entry per line, matched case-insensitively on letters/digits only:  `SiteName`  (all tools)  or  `tool:SiteName`
+# tools: sherlock, maigret, user_scanner, user_scanner_email, holehe
+# The random-control check (see README) catches most of these automatically; use this file for anything it misses.
+#
+# examples:
+# user_scanner_email:SomeDatingSite
+# holehe:example
