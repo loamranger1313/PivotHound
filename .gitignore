@@ -1,0 +1,11 @@
+keys.env
+*.env
+!keys.env.example
+reports/
+__pycache__/
+*.pyc
+.venv/
+venv/
+vendor/
+image_input.*
+.ruff_cache/
