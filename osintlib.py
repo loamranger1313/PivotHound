@@ -7,7 +7,7 @@ ADDING A SOURCE: drop a .py file in sources.d/ (or append to an existing one):
     def _(c):                                                # c = Ctx (see below)
         return GET(f"https://api.mysite.com/ip/{c.ip}", headers={"X-Key": key("MYSITE_KEY")})
 
-Types: phone email ip domain username name latlon address image (a list/tuple registers one function for many).
+Types: phone email ip domain username name latlon address image social_profile_url (a list/tuple registers one function for many).
 Ctx fields: c.type c.v (raw value) c.opts c.results (phase-1 results, for phase=2 sources)
   phone: c.digits c.e164 c.forms | email: c.email c.local c.dom | ip: c.ip | domain: c.domain
   username: c.user | name: c.name | geo: c.q c.latlon (lat, lon) or None

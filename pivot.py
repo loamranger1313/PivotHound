@@ -1,6 +1,7 @@
 """Pivot extraction: pull new identifiers (emails, phones, usernames, domains, IPs, names) out of source results."""
 import ipaddress, json, re
 from collections import defaultdict
+import profileurl
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}(?![\w-])")
 IPV4_RE = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
@@ -15,7 +16,7 @@ SKIP_SOURCES = {"site_probe", "reverse_dns", "sunrise_sunset", "opencage", "nomi
 BREACH_PREFIXES = ("xposedornot", "leakcheck", "leaklookup", "hudsonrock", "abstract_email", "ipqualityscore_email", "mailboxvalidator", "hunter_verifier", "whoisxml_email", "intelx", "emailrep")  # no domain pivots from breach-site lists   # results we generated ourselves / no identifiers
 USER_KEYS = {"login", "username", "screen_name", "user_name", "handle", "preferred_username", "profile_name"}
 NAME_KEYS = {"full_name", "displayname", "display_name", "real_name", "person_name"}
-PHONE_KEYS = {"phone", "phone_number", "phone_numbers", "mobile_phone", "mobile", "telephone", "tel"}
+PHONE_KEYS = {"phone", "phones", "phone_number", "phone_numbers", "mobile_phone", "mobile", "telephone", "tel"}
 DOMAIN_KEYS = {"blog", "website", "url", "homepage", "company_url", "domain", "personal_website"}
 
 ROLE_LOCAL_RE = re.compile(r"abuse|arin|ripe|apnic|noc$|noc[-_.]|hostmaster|dns-?admin|netops|network-|nsadmin|registrar|postmaster|spam|domains?$|whois|tech(nical)?$|billing")
@@ -54,6 +55,9 @@ def norm(typ, v):
         d = re.sub(r"\D", "", v); d = "1" + d if len(d) == 10 else d; return "+" + d
     if typ == "username": return v.lstrip("@").lower()
     if typ == "name": return re.sub(r"\s+", " ", v).title()
+    if typ == "social_profile_url":
+        parsed = profileurl.parse_profile_url(v)
+        return parsed.get("canonical") or v.strip()
     return v
 
 def good_email(e):
@@ -135,6 +139,13 @@ def needles_for(typ, val):
         if distinctive(l): out.append(l)
         return out
     if typ == "username": return [v.lstrip("@").lower()]
+    if typ == "social_profile_url":
+        parsed = profileurl.parse_profile_url(v)
+        out = []
+        if parsed.get("username"): out.append(parsed["username"].lower())
+        if parsed.get("candidate_username"): out.append(parsed["candidate_username"].lower())
+        if parsed.get("canonical"): out.append(parsed["canonical"].lower())
+        return out or [v.lower()]
     if typ == "phone":
         d = re.sub(r"\D", "", v); d = d[1:] if len(d) == 11 and d.startswith("1") else d
         return [d] + ([f"{d[:3]}-{d[3:6]}-{d[6:]}", f"({d[:3]}) {d[3:6]}-{d[6:]}", f"{d[:3]}.{d[3:6]}.{d[6:]}"] if len(d) == 10 else [])
@@ -216,7 +227,11 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
             continue
         base = CONF_LIST if is_list else CONF_STRUCT
         why0 = "list-style source (loosely related)" if is_list else "structured source about the target"
-        for path, key, sval in _walk(data, ""):
+        scan = data
+        if src == "profile_page" and isinstance(data, dict):
+            # The profile URL, avatar and ids are not handles. A numeric id must not become a username.
+            scan = {k: v for k, v in data.items() if k not in {"profile_url", "submitted_url", "canonical", "avatar_url", "numeric_id", "channel_id", "opaque_id"}}
+        for path, key, sval in _walk(scan, ""):
             if len(sval) > 4000: sval = sval[:4000]
             for m in EMAIL_RE.findall(sval):
                 if good_email(m.lower()): add("email", m, src, path, base, why0)
@@ -237,6 +252,10 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
             if key in DOMAIN_KEYS and not breach and sval and not sval.startswith("{"):
                 d = norm("domain", sval)
                 if good_domain(d): add("domain", reg_domain(d), src, path, base if not is_list else CONF_LIST, why0)
+        if src == "profile_page" and isinstance(data, dict):
+            cu = data.get("candidate_username")
+            if cu and not data.get("username") and good_user(str(cu)):
+                add("username", str(cu), src, "candidate_username", profileurl.CANDIDATE_CONF, "last path segment of an unrecognized URL, not a known profile platform")
     if ptype == "email" and target:
         local = target.split("@")[0]
         for i, v in enumerate(username_variants(local)):

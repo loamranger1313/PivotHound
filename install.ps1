@@ -45,4 +45,4 @@ if (-not $NoRun) {
     & $vpy pivothound.py username octocat --pivot 0 --no-variants --out "$PSScriptRoot\reports"
     Write-Host "`nOpen the newest folder under .\reports and double-click graph.html for the interactive entity map."
 }
-Write-Host "`nNext time:  .\.venv\Scripts\Activate.ps1   then   python pivothound.py email someone@example.com --pivot 1"
+Write-Host "`nNext time:  .\.venv\Scripts\python.exe pivothound.py email someone@example.com --pivot 1"

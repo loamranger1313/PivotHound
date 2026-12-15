@@ -1,6 +1,6 @@
 # PivotHound
 
-**PivotHound** is a modular command-line OSINT lookup toolkit. Give it one identifier (a phone number, email, IP, domain, username, name, address, lat/lon or an image) and it queries **every relevant source it has**, keyed APIs plus free no-key services, in parallel. It then writes the raw JSON from each source and a combined, readable Markdown report. With pivoting turned on it also pulls new identifiers out of the results and follows them, hop by hop, and shows a tree of how each finding links back to the original target.
+**PivotHound** is a modular command-line OSINT lookup toolkit. Give it one identifier (a phone number, email, IP, domain, username, name, address, lat/lon, an image, or a social profile URL) and it queries **every relevant source it has**, keyed APIs plus free no-key services, in parallel. It then writes the raw JSON from each source and a combined, readable Markdown report. With pivoting turned on it also pulls new identifiers out of the results and follows them, hop by hop, and shows a tree of how each finding links back to the original target.
 
 It runs with **zero keys**: the no-key sources still work, and any source whose key is missing is skipped and listed in the report as "skipped (no key)". Add whatever free keys you have and it gets more thorough.
 
@@ -10,7 +10,7 @@ Author: **[loamranger1313](https://github.com/loamranger1313)** · License: MIT
 
 ## Features
 
-- **9 target types:** `phone`, `email`, `ip`, `domain`, `username`, `name`, `latlon`, `address`, `image` (see [Image mode](#image-mode---image-path-or-url)).
+- **10 target types:** `phone`, `email`, `ip`, `domain`, `username`, `name`, `latlon`, `address`, `image` (see [Image mode](#image-mode---image-path-or-url)), `social_profile_url` (alias `url`; see [Social profile URL](#social-profile-url)).
 - **Many sources per target, run in parallel.** One source failing, timing out or hitting its quota never stops the others.
 - **Works with no keys, or any subset of keys.** Missing-key sources are reported, not fatal.
 - **Automatic pivoting** (`--pivot N`, up to 3 hops): extracts emails, phones, usernames, domains, IPs and names from results, dedupes them, skips junk and generic values (role/noreply addresses, example.com, big providers and platforms, CDN/cloud IP ranges, private IPs, toll-free numbers...), tracks what was already queried, and caps pivots per hop to protect quotas.
@@ -59,12 +59,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1            # add -Extras 
 ```powershell
 winget install Python.Python.3.12                                  # or python.org (tick "Add python.exe to PATH")
 git clone https://github.com/loamranger1313/PivotHound.git; cd PivotHound
-py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt                                    # optional: -r requirements-extra.txt -r requirements-image.txt
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt      # optional: -r requirements-extra.txt -r requirements-image.txt
 copy keys.env.example keys.env                                     # then edit keys.env in Notepad (all keys are optional)
-python pivothound.py username octocat --pivot 0                    # `py pivothound.py ...` works too
+.\.venv\Scripts\python.exe pivothound.py username octocat --pivot 0
 start (Get-ChildItem reports | Sort-Object LastWriteTime | Select-Object -Last 1).FullName   # open the report folder, then graph.html
 ```
+
+PowerShell's default execution policy blocks `Activate.ps1`. Run `.\.venv\Scripts\python.exe` directly; you do not need to activate the virtual environment. A `keys.env` file in this folder is picked up automatically.
 
 Notes: keys are also read from `%APPDATA%\pivothound\keys.env`; run `$env:PIVOTHOUND_KEYS="NUL"` for a no-keys run. Reports and files are written as UTF-8 and the console is switched to UTF-8 automatically. `chmod 600` has no effect on Windows, so keep `keys.env` in your user profile. Image mode: install `exiftool.exe` from <https://exiftool.org> (rename `exiftool(-k).exe` to `exiftool.exe`, keep its `exiftool_files` folder, add it to PATH or set `$env:EXIFTOOL`); without it Pillow's EXIF reader is used. Tesseract (optional OCR) is found in `C:\Program Files\Tesseract-OCR`. The optional tools run as `python -m <tool>` and need nothing on PATH. Very long report paths can hit the 260-character limit: use a short `--out C:\ph`.
 
@@ -105,6 +107,8 @@ python3 pivothound.py name "Jane Doe" --loc "Springfield, IL"
 python3 pivothound.py address "1600 Pennsylvania Ave Washington DC"
 python3 pivothound.py latlon 38.8977,-77.0365
 python3 pivothound.py --image photo.jpg --image-url https://example.com/photo.jpg
+python3 pivothound.py url https://github.com/someone
+python3 pivothound.py social_profile_url https://x.com/someone
 ```
 
 The last line printed is the report directory. Add `--print` to also print `summary.md`.
@@ -174,6 +178,25 @@ For `email` and `name` lookups PivotHound builds likely usernames and probes the
 **FCC ULS license search:** the public search endpoints (`data.fcc.gov/api/license-view`, `wireless2.fcc.gov/UlsApp`) answered `403 Access Denied` to scripted requests when tested, so no source is included. The FCC publishes bulk ULS data you can search locally instead.
 
 **NC voter data (optional):** the NC State Board of Elections publishes the voter registration file as a free bulk download at <https://dl.ncsbe.gov/> (look under `data/` for `ncvoter_Statewide.zip` or a county file). It is several GB, so PivotHound does not download it. Download it yourself and set `NCVOTER_FILE=/path/to/ncvoter_Statewide.zip` (or the extracted `.txt`) and `name` lookups will scan it for exact first+last name matches (city from `--loc` and age/DOB from `--dob` raise confidence). Voter files are public records but personal data: keep the file and any reports private.
+
+## Social profile URL
+
+```bash
+python3 pivothound.py url https://github.com/someone
+python3 pivothound.py social_profile_url https://x.com/someone
+python3 pivothound.py url github.com/someone --pivot 1
+.\.venv\Scripts\python.exe pivothound.py url https://github.com/someone
+```
+
+`social_profile_url` is the target type. `url` is a short alias; the report directory still uses `social_profile_url`. The scheme and a leading `www.` are optional.
+
+PivotHound normalizes the link (tracking parameters such as `utm_*`, `igshid`, `si` and `s`, plus fragments and trailing slashes), follows public HTTP redirects, and matches the result against the platform table in `profileurl.py`. Known shapes include GitHub, X/Twitter (`x.com`, `twitter.com`, `mobile.twitter.com`), Instagram, Facebook (`profile.php?id=`, `people/Name/id`, `m.facebook.com`), TikTok (`@user`, and `vm.tiktok.com` short links after they redirect), Reddit (`/user/` and `/u/`, including `old.reddit.com`), YouTube (`@handle`, `/c/`, `/user/`, `/channel/UC…`, `youtu.be`), LinkedIn (`/in/` and `/pub/`), Twitch, Steam (`/id/` and `/profiles/<steamid64>`), Telegram (`t.me` and `telegram.me`), Mastodon-style `instance/@user`, and link-in-bio pages (Linktree and the same kind of host).
+
+A post URL keeps the author when the path has one (`https://x.com/someone/status/123`) and does not treat the status id as a username. Numeric ids and YouTube channel ids are stored on the account and are not pivoted as usernames. An unrecognized site still runs: the last path segment is a username candidate at confidence 35 (listed under "Not pivoted" unless you lower `--pivot-min-conf`), plus whatever the public page metadata says.
+
+The page fetch is one request, size-capped, with the usual timeout. It does not log in. If the site sends a login wall, the handle parsed from the URL is kept and the wall is not scraped. Where a platform already has a free no-login API, that is used as well: GitHub (the `GITHUB_TOKEN` already in `keys.env`, or anonymous), GitLab, Reddit, Mastodon, and YouTube oEmbed. Display name, bio, avatar and outbound links are written into the report. Emails, phones, usernames and personal domains in that text go through the same pivot engine as any other lookup (a handle taken from a known profile URL scores 80, so it is followed at the default threshold) and onto the entity map: the URL is the seed, linked to the account, the handle, and whatever else was public.
+
+Adding a host or a path is a new row in `PLATFORMS` in `profileurl.py`.
 
 ## Image mode (`--image <path-or-url>`)
 

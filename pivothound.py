@@ -2,7 +2,8 @@
 """PivotHound - thorough, multi-source OSINT lookups with automatic pivoting.
 
 Usage:  python3 pivothound.py <type> <value> [options]
-Types:  phone | email | ip | domain | username | name | latlon | address | image
+Types:  phone | email | ip | domain | username | name | latlon | address | image | social_profile_url
+  social_profile_url: a profile link (alias: url). Example: url https://github.com/someone
   image mode: `--image <path-or-url>` (same as `image <path-or-url>`): metadata, hashes, OCR, QR, reverse search, optional cloud labelers; never identifies people by face
 Options:
   --image-url URL  public URL of a LOCAL --image file, used for reverse-image engines (they fetch the picture themselves)
@@ -38,7 +39,8 @@ import graphmap as GM
 VERSION = "1.1.0"
 
 REPORT_ROOT = None   # set in main()
-TYPES = ["phone", "email", "ip", "domain", "username", "name", "latlon", "address", "image"]
+TYPES = ["phone", "email", "ip", "domain", "username", "name", "latlon", "address", "image", "social_profile_url"]
+TYPE_ALIASES = {"url": "social_profile_url"}   # short name for the same target; reports always use the canonical type
 # sources that burn tight monthly/daily free quotas: skipped on pivot lookups unless --pivot-full
 SCARCE_PREFIXES = ("breachdirectory", "tavily", "serpapi", "numverify", "abstract_", "pdl_", "mailboxvalidator", "hunter_", "wpscan", "whoisxml", "leaklookup", "builtwith", "hostio", "dnsdumpster",
                    "bevigil", "networksdb", "ipqualityscore", "hybridanalysis", "criminalip", "securitytrails", "virustotal", "censys", "intelx", "wigle", "nameapi")
@@ -347,7 +349,7 @@ def run(typ, val, opts, pivot_depth, cap, full, min_conf=P.MIN_CONF_DEFAULT):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("type", nargs="?", choices=TYPES); ap.add_argument("value", nargs="?")
+    ap.add_argument("type", nargs="?", choices=TYPES + list(TYPE_ALIASES)); ap.add_argument("value", nargs="?")
     ap.add_argument("--pivot", type=int, default=1, metavar="N"); ap.add_argument("--pivot-cap", type=int, default=10); ap.add_argument("--pivot-full", action="store_true"); ap.add_argument("--pivot-min-conf", type=int, default=P.MIN_CONF_DEFAULT, help="minimum confidence (0-100) for pivoting (default 60)")
     ap.add_argument("--no-variants", action="store_true", help="skip the generated handle-variant probe (email/name lookups)")
     ap.add_argument("--variant-cap", type=int, default=V.DEFAULT_CAP, help="max generated handle variants to probe (default 20)")
@@ -373,6 +375,7 @@ def main():
     ap.add_argument("--print", action="store_true"); ap.add_argument("--out", metavar="DIR", help="report directory (default ./reports or $PIVOTHOUND_REPORTS)")
     ap.add_argument("--version", action="store_true"); ap.add_argument("--list-sources", action="store_true")
     a = ap.parse_args()
+    if a.type in TYPE_ALIASES: a.type = TYPE_ALIASES[a.type]
     global REPORT_ROOT
     if a.keys_file:
         L.ENV_FILE = os.path.abspath(os.path.expanduser(a.keys_file)); L.KEYS.clear(); L.KEYS.update(L.load_env())

@@ -138,6 +138,36 @@ def _enrich(g, pid, typ, hop, res, parent_conf):
         if url and str(url).startswith("http"): g.edge(pid, g.node("image", _ssite(url)[-60:], label, "likely", hop=hop, src=srcs, urls=[url]), srcs[0], "found", srcs)
     if isinstance(gu, dict): image("GitHub avatar", gu.get("avatar_url"), ["github_user"])
     if isinstance(gr, dict): image("Gravatar image", gr.get("thumbnailUrl"), ["gravatar"])
+    # ---- social profile URL: the page itself, its handle, and what the public page said
+    pp = res.get("profile_page")
+    if isinstance(pp, dict):
+        handle = pp.get("username") or pp.get("candidate_username")
+        known = bool(pp.get("username"))
+        conf = "confirmed" if known else "low"
+        why = "handle in the profile URL" if known else "last path segment of an unrecognized URL"
+        if handle:
+            uid = g.node("username", str(handle).lower(), handle, conf, 80 if known else 35, hop, ["profile_page"],
+                         urls=[pp.get("profile_url")] if pp.get("profile_url") else [], details={"platform": pp.get("platform") or "unknown", "why": why})
+            g.edge(pid, uid, "profile_page", "found", ["profile_page"], conf, why)
+        ident = pp.get("numeric_id") or pp.get("channel_id")
+        if pp.get("platform"):
+            label = pp["platform"]
+            if pp.get("username"): label += " @" + str(pp["username"])
+            elif ident: label += " id " + str(ident)
+            account(label, pp.get("profile_url"), "confirmed" if (known or ident) else "likely", ["profile_page"],
+                    {"handle": pp.get("username") or "", "numeric id": pp.get("numeric_id") or "", "channel id": pp.get("channel_id") or ""})
+        for em in (pp.get("emails") or [])[:8]:
+            g.edge(pid, g.node("email", str(em).lower(), em, "likely", 80, hop, ["profile_page"]), "profile_page", "found", ["profile_page"])
+        for ph in (pp.get("phones") or [])[:6]:
+            g.edge(pid, g.node("phone", re.sub(r"\D", "", str(ph)) or str(ph), ph, "likely", 80, hop, ["profile_page"]), "profile_page", "found", ["profile_page"])
+        if pp.get("website"):
+            g.edge(pid, g.node("site", _ssite(pp["website"])[-70:], str(pp["website"])[:60], "likely", hop=hop, src=["profile_page"], urls=[pp["website"]]), "profile_page", "found", ["profile_page"])
+        if pp.get("avatar_url"):
+            image("Profile avatar", pp["avatar_url"], ["profile_page"])
+        if pp.get("location"):
+            location(pp["location"], ["profile_page"], {"note": "self-reported on profile"})
+        for link in (pp.get("outbound_links") or [])[:8]:
+            g.edge(pid, g.node("site", _ssite(link)[-70:], str(link)[:60], "likely", hop=hop, src=["profile_page"], urls=[link]), "profile_page", "found", ["profile_page"])
     # ---- reverse-image matches (image mode)
     if typ == "image":
         for src in ("serpapi_lens", "serper_lens", "serpapi_reverse", "serpapi_yandex"):
@@ -158,7 +188,10 @@ def build(typ, val, nodes, all_res, dropped, var_rows=None, redact=None, min_con
     sd = {}
     h = (all_res[0] or {}).get("img_hashes") if typ == "image" else None
     if isinstance(h, dict): sd = {"sha256": h.get("sha256"), "md5": h.get("md5"), "phash": (h.get("perceptual") or {}).get("phash"), "size": f"{h.get('width')}x{h.get('height')} {h.get('format')}"}
-    ids[0] = g.node(typ, "", val if typ != "image" else os.path.basename(val.split("?")[0]) or val, "confirmed", 100, 0, ["target"], [val] if typ == "image" and val.startswith("http") else [], {"target type": typ, **sd}, seed=True)
+    seed_urls = []
+    if typ == "image" and str(val).startswith("http"): seed_urls = [val]
+    if typ == "social_profile_url": seed_urls = [val if str(val).startswith("http") else "https://" + str(val).lstrip("/")]
+    ids[0] = g.node(typ, "", val if typ != "image" else os.path.basename(val.split("?")[0]) or val, "confirmed", 100, 0, ["target"], seed_urls, {"target type": typ, **sd}, seed=True)
     g.nodes["seed"]["value"] = g._t(val, 300)
     for i, n in enumerate(nodes):
         if i == 0: continue
