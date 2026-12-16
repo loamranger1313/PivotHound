@@ -7,7 +7,7 @@ ADDING A SOURCE: drop a .py file in sources.d/ (or append to an existing one):
     def _(c):                                                # c = Ctx (see below)
         return GET(f"https://api.mysite.com/ip/{c.ip}", headers={"X-Key": key("MYSITE_KEY")})
 
-Types: phone email ip domain username name latlon address image (a list/tuple registers one function for many).
+Types: phone email ip domain username name latlon address image social_profile_url (a list/tuple registers one function for many).
 Ctx fields: c.type c.v (raw value) c.opts c.results (phase-1 results, for phase=2 sources)
   phone: c.digits c.e164 c.forms | email: c.email c.local c.dom | ip: c.ip | domain: c.domain
   username: c.user | name: c.name | geo: c.q c.latlon (lat, lon) or None
@@ -16,15 +16,21 @@ Missing keys => source is reported as 'nokey' and skipped. Raise SourceError(msg
 Put the key in ./keys.env or ~/.config/pivothound/keys.env (see keys.env.example).
 """
 import hashlib, json, os, re, time, urllib.parse
+import sys
+for _s in (sys.stdout, sys.stderr):   # Windows consoles default to cp1252 and would crash on non-ASCII output
+    try: _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
 import requests
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 TOOL = "pivothound"
-# Key file search order: $PIVOTHOUND_KEYS  >  ./keys.env (next to this file)  >  ~/.config/pivothound/keys.env
-# Keys already exported in the environment always win over file values. Point PIVOTHOUND_KEYS at /dev/null for no-key mode.
+# Key file search order: $PIVOTHOUND_KEYS  >  ./keys.env (next to this file)  >  ~/.config/pivothound/keys.env  >  %APPDATA%\\pivothound\\keys.env (Windows)
+# Keys already exported in the environment always win over file values. Point PIVOTHOUND_KEYS at /dev/null (Windows: NUL) for no-key mode.
 def _key_files():
     if os.environ.get("PIVOTHOUND_KEYS"): return [os.path.expanduser(os.environ["PIVOTHOUND_KEYS"])]
-    return [os.path.join(HOME, "keys.env"), os.path.expanduser("~/.config/pivothound/keys.env")]
+    fs = [os.path.join(HOME, "keys.env"), os.path.expanduser("~/.config/pivothound/keys.env")]
+    if os.environ.get("APPDATA"): fs.append(os.path.join(os.environ["APPDATA"], "pivothound", "keys.env"))   # Windows
+    return fs
 ENV_FILE = next((f for f in _key_files() if os.path.exists(f)), None)
 # Report dir: --out  >  $PIVOTHOUND_REPORTS  >  ./reports (current working directory)
 REPORT_ROOT = os.environ.get("PIVOTHOUND_REPORTS") or os.path.join(os.getcwd(), "reports")
@@ -35,7 +41,7 @@ def _strip(v): return v.strip().strip("'\"")
 def load_env():
     env = {}
     if ENV_FILE and os.path.exists(ENV_FILE):
-        for line in open(ENV_FILE):
+        for line in open(ENV_FILE, encoding="utf-8-sig"):
             line = line.strip()
             if line.startswith("export "): line = line[7:].strip()
             if line and not line.startswith("#") and "=" in line:

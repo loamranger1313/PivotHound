@@ -55,26 +55,37 @@ def _(c):
     return d
 
 # ============================================================ metadata
+WIN = os.name == "nt"
 def find_exiftool():
+    """exiftool: $EXIFTOOL, PATH (exiftool / exiftool.exe), or a copy under ./vendor or ./exiftool. On Windows only exiftool.exe works (the Perl script needs Perl);
+    download the Windows executable from https://exiftool.org (rename `exiftool(-k).exe` to `exiftool.exe`, keep its exiftool_files folder next to it) or just skip it: Pillow is the fallback."""
     cands = [os.environ.get("EXIFTOOL"), shutil.which("exiftool")]
-    for pat in ("vendor/exiftool-*/exiftool", "vendor/Image-ExifTool-*/exiftool", "exiftool/exiftool"):
-        cands += sorted(glob.glob(os.path.join(HOME, pat)), reverse=True)
+    pats = ("vendor/exiftool*/exiftool.exe", "exiftool/exiftool.exe", "exiftool.exe") if WIN else ("vendor/exiftool-*/exiftool", "vendor/Image-ExifTool-*/exiftool", "exiftool/exiftool")
+    for pat in pats: cands += sorted(glob.glob(os.path.join(HOME, pat)), reverse=True)
     for x in cands:
         if x and os.path.isfile(x): return x
     return None
 
+def _exiftool_cmd(et):
+    if et.lower().endswith(".exe"): return [et]
+    if WIN:
+        perl = shutil.which("perl")
+        if not perl: raise OSError("exiftool script needs Perl on Windows; use exiftool.exe from https://exiftool.org")
+        return [perl, et]
+    return [et] if os.access(et, os.X_OK) else ["perl", et]
+
 SKIP_GROUPS = {"System", "File", "ExifTool", "Composite"}
 def _run_exiftool(et, path):
-    base = [et] if os.access(et, os.X_OK) else ["perl", et]
+    base = _exiftool_cmd(et)
     def j(args):
-        r = subprocess.run(base + ["-j", "-G1", "-a", "-u", "-struct"] + args + [path], capture_output=True, text=True, timeout=90)
+        r = subprocess.run(base + ["-j", "-G1", "-a", "-u", "-struct", "-charset", "filename=utf8"] + args + [path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
         if not r.stdout.strip(): raise SourceError("exiftool: " + (r.stderr.strip()[:200] or "no output"))
         return json.loads(r.stdout)[0]
     printed = j([])
     num = {}
     try: num = j(["-n", "-GPSLatitude", "-GPSLongitude", "-GPSAltitude", "-GPSAltitudeRef", "-GPSImgDirection", "-GPSSpeed", "-GPSHPositioningError"])
     except Exception: pass
-    ver = subprocess.run(base + ["-ver"], capture_output=True, text=True).stdout.strip()
+    ver = subprocess.run(base + ["-ver"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
     return printed, num, ver
 
 def _pillow_meta(path):
@@ -257,8 +268,9 @@ def _(c):
         lines.sort(key=lambda r: (r["y"] // 12, r["x"]))
         engine = "rapidocr-onnxruntime (local)"
     except ImportError: pass
-    if engine is None and shutil.which("tesseract"):
-        r = subprocess.run(["tesseract", p, "stdout", "--psm", "11"], capture_output=True, text=True, timeout=120)
+    tess = shutil.which("tesseract") or next((x for x in (r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe") if WIN and os.path.isfile(x)), None)
+    if engine is None and tess:
+        r = subprocess.run([tess, p, "stdout", "--psm", "11"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         lines = [{"text": t.strip(), "conf": None} for t in r.stdout.splitlines() if t.strip()]; engine = "tesseract (local)"
     if engine is None: return {"engine": None, "lines": [], "text": "", "leads": {}}
     text = "\n".join(l["text"] for l in lines)

@@ -15,7 +15,7 @@ Tunables (all optional) - CLI flags in osint_lookup.py, or environment:
   --nsfw                                            include adult sites (sherlock --nsfw; user-scanner by default skips none unless --no-nsfw is in --us-args)
   --loud                                            holehe: also run modules that submit a login / password-recovery request and so may alert the target (off by default)
 """
-import concurrent.futures as cf, importlib.util, importlib.metadata as md, json, os, random, re, shlex, string, subprocess, sys, tempfile, threading, time
+import concurrent.futures as cf, importlib.util, importlib.metadata as md, json, os, random, re, shlex, string, subprocess, sys, tempfile, threading, time, warnings
 from osintlib import source, SourceError, trunc
 
 DEFAULT_US_ARGS = "-v -t 20 -d 7"
@@ -38,9 +38,9 @@ def _clean(s): return ANSI.sub("", s or "").replace("\r", "")
 
 def _run(mod, args, timeout, env=None):
     """python -m <mod> args... ; returns (returncode|None, output, timed_out). Partial output is kept on timeout."""
-    e = dict(os.environ, PYTHONIOENCODING="utf-8", NO_COLOR="1", TERM="dumb", PYTHONUNBUFFERED="1")
+    e = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", NO_COLOR="1", TERM="dumb", PYTHONUNBUFFERED="1")   # sys.executable -m <tool>: no PATH/.exe lookup needed, works on Windows
     if env: e.update(env)
-    p = subprocess.Popen([sys.executable, "-m", mod] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace", env=e)
+    p = subprocess.Popen([sys.executable, "-m", mod] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", env=e)
     try:
         out, _ = p.communicate(timeout=timeout); return p.returncode, _clean(out), False
     except subprocess.TimeoutExpired:
@@ -150,12 +150,16 @@ def _(c):
     full = bool(c.opts.get("maigret_full")); top = int(c.opts.get("maigret_top") or os.environ.get("MAIGRET_TOP_SITES") or 500)
     to = _timeout(c, 3600 if full else 900); t0 = time.time()
     def once(u):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             args = [u, "--timeout", "15", "-n", "50", "--no-autoupdate", "--no-progressbar", "--no-color", "-J", "simple", "--folderoutput", td] + (["-a"] if full else ["--top-sites", str(top)])
             rc, out, timed = _run("maigret", args, to)
             files = [f for f in os.listdir(td) if f.endswith(".json")]; data = {}
             if files:
-                try: data = json.load(open(os.path.join(td, files[0])))
+                try:
+                    raw_bytes = open(os.path.join(td, files[0]), "rb").read()
+                    with warnings.catch_warnings():
+                        warnings.filterwarnings("ignore", message="(?i).*could not be decoded.*")
+                        data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 except Exception as e: raise SourceError(f"maigret report unreadable: {e}")
         if not data and not timed:
             raise SourceError("maigret produced no report: " + trunc(out.strip().splitlines()[-1] if out.strip() else f"exit {rc}", 160))
@@ -182,14 +186,18 @@ def _us_args(c):
 
 def _us_run(c, flag, target):
     to = _timeout(c, 3600); t0 = time.time(); extra, raw = _us_args(c)
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         cfg = os.path.join(td, "us_config.json"); out_json = os.path.join(td, "out.json")
-        json.dump({"auto_update_check": False, "auto_update": False, "prompt": False, "check_updates": False}, open(cfg, "w"))   # non-interactive; ignored if keys unknown
+        json.dump({"auto_update_check": False, "auto_update": False, "prompt": False, "check_updates": False}, open(cfg, "w", encoding="utf-8"))   # non-interactive; ignored if keys unknown
         args = [flag, target] + extra + (["--allow-loud"] if c.opts.get("loud") and flag == "-e" and "--allow-loud" not in extra else []) + ["-f", "json", "-o", out_json]
         rc, out, timed = _run("user_scanner", args, to, env={"USER_SCANNER_CONFIG": cfg})
         rows = []
         if os.path.exists(out_json):
-            try: rows = json.load(open(out_json))
+            try:
+                raw_bytes = open(out_json, "rb").read()
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="(?i).*could not be decoded.*")
+                    rows = json.loads(raw_bytes.decode("utf-8", errors="replace"))
             except Exception as e:
                 if not timed: raise SourceError(f"user-scanner JSON unreadable: {e}")
     if not rows and not timed:

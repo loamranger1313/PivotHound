@@ -1,6 +1,7 @@
 """Pivot extraction: pull new identifiers (emails, phones, usernames, domains, IPs, names) out of source results."""
 import ipaddress, json, re
 from collections import defaultdict
+import profileurl
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}(?![\w-])")
 IPV4_RE = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])")
@@ -15,7 +16,7 @@ SKIP_SOURCES = {"site_probe", "reverse_dns", "sunrise_sunset", "opencage", "nomi
 BREACH_PREFIXES = ("xposedornot", "leakcheck", "leaklookup", "hudsonrock", "abstract_email", "ipqualityscore_email", "mailboxvalidator", "hunter_verifier", "whoisxml_email", "intelx", "emailrep")  # no domain pivots from breach-site lists   # results we generated ourselves / no identifiers
 USER_KEYS = {"login", "username", "screen_name", "user_name", "handle", "preferred_username", "profile_name"}
 NAME_KEYS = {"full_name", "displayname", "display_name", "real_name", "person_name"}
-PHONE_KEYS = {"phone", "phone_number", "phone_numbers", "mobile_phone", "mobile", "telephone", "tel"}
+PHONE_KEYS = {"phone", "phones", "phone_number", "phone_numbers", "mobile_phone", "mobile", "telephone", "tel"}
 DOMAIN_KEYS = {"blog", "website", "url", "homepage", "company_url", "domain", "personal_website"}
 
 ROLE_LOCAL_RE = re.compile(r"abuse|arin|ripe|apnic|noc$|noc[-_.]|hostmaster|dns-?admin|netops|network-|nsadmin|registrar|postmaster|spam|domains?$|whois|tech(nical)?$|billing")
@@ -54,21 +55,84 @@ def norm(typ, v):
         d = re.sub(r"\D", "", v); d = "1" + d if len(d) == 10 else d; return "+" + d
     if typ == "username": return v.lstrip("@").lower()
     if typ == "name": return re.sub(r"\s+", " ", v).title()
+    if typ == "social_profile_url":
+        parsed = profileurl.parse_profile_url(v)
+        return parsed.get("canonical") or v.strip()
     return v
 
 def good_email(e):
-    local, _, dom = e.partition("@"); tld = dom.rsplit(".", 1)[-1]
+    """A complete address. `user@` and `user@schools` (no dotted domain) are truncated snippets, not addresses."""
+    e = (e or "").strip().lower()
+    if e.count("@") != 1: return False
+    local, _, dom = e.partition("@")
+    if not local or local.startswith(".") or local.endswith(".") or ".." in local or ".." in dom: return False
+    if not re.fullmatch(r"[a-z0-9._%+-]{1,64}", local): return False
+    if not re.fullmatch(r"(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}", dom): return False
+    if any(part.startswith("-") or part.endswith("-") for part in dom.split(".")): return False
+    tld = dom.rsplit(".", 1)[-1]
     if tld in BAD_TLDS or dom in JUNK_DOMAINS or dom.endswith((".example.com", ".invalid")): return False
     base = local.split("+")[0]
     if base in JUNK_EMAIL_LOCAL or ROLE_LOCAL_RE.search(base) or re.fullmatch(r"[0-9a-f]{16,}", local) or re.search(r"\d{8,}", local) or local.startswith(("noreply", "no-reply", "donotreply")): return False
     if re.search(r"@\d+x\.", e) or "%" in e: return False
     return True
 
+# Account sites Maigret and similar tools link to that are not already in BIG_PROVIDERS.
+# A profile URL on one of these is the account, not the person's own website.
+EXTRA_ACCOUNT_DOMAINS = {"duolingo.com", "discord.com", "discord.gg", "roblox.com", "strava.com", "goodreads.com", "letterboxd.com", "vk.com", "ok.ru", "weibo.com", "quora.com", "deviantart.com", "artstation.com", "xbox.com", "playstation.com", "epicgames.com", "slack.com", "last.fm", "mixcloud.com", "bandcamp.com", "itch.io", "codewars.com", "hackerrank.com", "ko-fi.com", "buymeacoffee.com", "paypal.com", "paypal.me", "upwork.com", "notion.so", "speedrun.com", "myanimelist.net", "fandom.com", "wattpad.com", "vsco.co", "tellonym.me", "genius.com", "trakt.tv", "anilist.co", "smule.com", "curiouscat.me", "linktr.ee", "beacons.ai", "solo.to", "bio.link", "carrd.co", "about.me", "t.me", "telegram.me", "telegram.dog"}
+_PROFILE_PATH = re.compile(r"/(?:profile|profiles|users|user|u|channel|people|members|member|id)/[^/]+|/@", re.I)
+
+def platform_domains():
+    """Registrable domains of known profile hosts, shorteners, and other account sites."""
+    hosts = list(EXTRA_ACCOUNT_DOMAINS)
+    for row in profileurl.PLATFORMS:
+        hosts.extend(row["hosts"])
+    hosts.extend(profileurl.SHORTENERS)
+    out = set()
+    for host in hosts:
+        host = host.lower().strip(".")
+        if host.startswith("www."): host = host[4:]
+        out.add(host)
+        try: out.add(reg_domain(host))
+        except Exception: pass
+    return out
+
+_PLATFORM_DOMAINS = None
+def is_platform_domain(host):
+    global _PLATFORM_DOMAINS
+    if _PLATFORM_DOMAINS is None: _PLATFORM_DOMAINS = platform_domains()
+    host = (host or "").lower().strip(".").split("/")[0]
+    if host.startswith("www."): host = host[4:]
+    if not host: return False
+    if host in _PLATFORM_DOMAINS or host in BIG_PROVIDERS or host in JUNK_DOMAINS: return True
+    try: rd = reg_domain(host)
+    except Exception: return False
+    return rd in _PLATFORM_DOMAINS or rd in BIG_PROVIDERS or rd in JUNK_DOMAINS
+
 def good_domain(d):
     if not re.fullmatch(r"(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}", d): return False
     if d.rsplit(".", 1)[-1] in BAD_TLDS: return False
+    if is_platform_domain(d): return False
     rd = reg_domain(d)
     return rd not in JUNK_DOMAINS and rd not in BIG_PROVIDERS and d not in JUNK_DOMAINS
+
+def personal_domain(value):
+    """Registrable domain of the target's own site, or None.
+
+    A profile/account URL (known platform, big account site, or a /profile/ /user/ /@ path)
+    is the account, not a personal domain, and must not be pivoted."""
+    raw = str(value or "").strip()
+    if not raw or raw.startswith("{") or len(raw) > 500: return None
+    looks_url = "://" in raw or raw.startswith("//") or raw.startswith("www.") or "/" in raw
+    if looks_url:
+        parsed = profileurl.parse_profile_url(raw if "://" in raw or raw.startswith("//") else "https://" + raw)
+        if parsed.get("error") or parsed.get("platform"): return None
+        if _PROFILE_PATH.search(parsed.get("path") or ""): return None
+        host = parsed.get("host") or ""
+        if not host or is_platform_domain(host) or not good_domain(host): return None
+        return reg_domain(host)
+    d = norm("domain", raw)
+    if not d or is_platform_domain(d) or not good_domain(d): return None
+    return reg_domain(d)
 
 def good_ip(ip):
     try: a = ipaddress.ip_address(ip)
@@ -135,6 +199,13 @@ def needles_for(typ, val):
         if distinctive(l): out.append(l)
         return out
     if typ == "username": return [v.lstrip("@").lower()]
+    if typ == "social_profile_url":
+        parsed = profileurl.parse_profile_url(v)
+        out = []
+        if parsed.get("username"): out.append(parsed["username"].lower())
+        if parsed.get("candidate_username"): out.append(parsed["candidate_username"].lower())
+        if parsed.get("canonical"): out.append(parsed["canonical"].lower())
+        return out or [v.lower()]
     if typ == "phone":
         d = re.sub(r"\D", "", v); d = d[1:] if len(d) == 11 and d.startswith("1") else d
         return [d] + ([f"{d[:3]}-{d[3:6]}-{d[6:]}", f"({d[:3]}) {d[3:6]}-{d[6:]}", f"{d[:3]}.{d[3:6]}.{d[6:]}"] if len(d) == 10 else [])
@@ -172,18 +243,49 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
     item never mentions the target). Corroboration by another source adds +8 per source (cap 95)."""
     found = {}
     needles = [n for n in needles if n]
-    def add(typ, val, src, path, conf, why):
+    def add(typ, val, src, path, conf, why, search_email=False):
         val = norm(typ, val); k = (typ, ckey(typ, val))
         if k in exclude: return
         e = found.get(k)
-        if e is None: e = found[k] = {"val": val, "sources": set(), "via": [], "conf": 0, "why": why}
-        if src not in e["sources"]:
-            if e["sources"]: e["conf"] = min(95, max(e["conf"], conf) + 8)
-            else: e["conf"] = conf
-        else: e["conf"] = max(e["conf"], conf)
-        if conf >= e["conf"] - 8: e["why"] = why
+        if e is None:
+            e = found[k] = {"val": val, "sources": set(), "via": [], "conf": conf, "why": why, "search_only": bool(search_email)}
+        elif search_email and e.get("search_only"):
+            # Another snippet of the same address is not corroboration. Stay under the pivot threshold.
+            e["conf"] = min(e["conf"], conf)
+        elif search_email:
+            pass
+        elif e.get("search_only"):
+            # A structured source is the first real observation. The snippet does not raise it by itself.
+            e["search_only"] = False
+            e["conf"] = conf
+            e["why"] = why
+        elif src not in e["sources"]:
+            e["conf"] = min(95, max(e["conf"], conf) + 8)
+        else:
+            e["conf"] = max(e["conf"], conf)
+        if not search_email and conf >= e["conf"] - 8: e["why"] = why
         e["sources"].add(src)
         if len(e["via"]) < 3: e["via"].append((src, path))
+    def _compact(s): return re.sub(r"[._+-]", "", (s or "").lower())
+    def related_local(local):
+        """True when the mailbox name is the target handle (or its separator-stripped form), not a different person nearby."""
+        loc = local.lower().split("+")[0]
+        if len(loc) < 3: return False
+        for n in needles:
+            n = n.strip().lower().lstrip("@")
+            if "://" in n or "/" in n: continue
+            if "@" in n: n = n.split("@", 1)[0].split("+")[0]
+            if not re.fullmatch(r"[a-z0-9._-]{3,40}", n): continue
+            if loc == n or _compact(loc) == _compact(n): return True
+        if target and ptype in ("username", "email", "social_profile_url"):
+            t = target.strip().lower()
+            if ptype == "email" and "@" in t: t = t.split("@", 1)[0].split("+")[0]
+            elif ptype == "social_profile_url":
+                parsed = profileurl.parse_profile_url(target)
+                t = (parsed.get("username") or parsed.get("candidate_username") or "").lower()
+            else: t = t.lstrip("@")
+            if len(t) >= 3 and (loc == t or _compact(loc) == _compact(t)): return True
+        return False
     no_ident = ptype in ("ip", "domain", "latlon", "address", "phone")
     for src, data in results.items():
         if src in SKIP_SOURCES or src.startswith("rec_"): continue   # public-record name matches are other people until proven otherwise
@@ -201,8 +303,14 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
                     if any(abs(pos - h) <= 100 for h in hits): return CONF_SEARCH_NEAR, "within 100 chars of the exact target string in a search result"
                     return CONF_SEARCH_ITEM, "search result mentions the target, identifier is not adjacent"
                 for m in EMAIL_RE.finditer(text):
-                    if good_email(m.group(0).lower()):
-                        c, why = conf_at(m.start()); add("email", m.group(0), src, url[:70], c, why)
+                    addr = m.group(0).lower()
+                    if not good_email(addr): continue
+                    local = addr.split("@", 1)[0]
+                    if related_local(local):
+                        # One snippet is not enough to follow, even when the mailbox name is the handle. A later structured source can raise it.
+                        add("email", addr, src, url[:70], 52, "search snippet only; local part matches the target but nothing else confirms the address", search_email=True)
+                    else:
+                        add("email", addr, src, url[:70], 20, "search snippet email whose local part does not match the target", search_email=True)
                 if not no_ident or ptype == "phone":
                     for m in PHONE_RE.finditer(text):
                         if good_phone(m.group(0)):
@@ -216,7 +324,11 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
             continue
         base = CONF_LIST if is_list else CONF_STRUCT
         why0 = "list-style source (loosely related)" if is_list else "structured source about the target"
-        for path, key, sval in _walk(data, ""):
+        scan = data
+        if src == "profile_page" and isinstance(data, dict):
+            # The profile URL, avatar and ids are not handles. A numeric id must not become a username.
+            scan = {k: v for k, v in data.items() if k not in {"profile_url", "submitted_url", "canonical", "avatar_url", "numeric_id", "channel_id", "opaque_id"}}
+        for path, key, sval in _walk(scan, ""):
             if len(sval) > 4000: sval = sval[:4000]
             for m in EMAIL_RE.findall(sval):
                 if good_email(m.lower()): add("email", m, src, path, base, why0)
@@ -235,8 +347,12 @@ def extract(results, exclude=frozenset(), ptype=None, needles=(), target=None):
                     for m in rx.findall(sval):
                         if good_user(m): add("username", m, src, path, base if not is_list else CONF_LIST, why0)
             if key in DOMAIN_KEYS and not breach and sval and not sval.startswith("{"):
-                d = norm("domain", sval)
-                if good_domain(d): add("domain", reg_domain(d), src, path, base if not is_list else CONF_LIST, why0)
+                d = personal_domain(sval)
+                if d: add("domain", d, src, path, base if not is_list else CONF_LIST, why0)
+        if src == "profile_page" and isinstance(data, dict):
+            cu = data.get("candidate_username")
+            if cu and not data.get("username") and good_user(str(cu)):
+                add("username", str(cu), src, "candidate_username", profileurl.CANDIDATE_CONF, "last path segment of an unrecognized URL, not a known profile platform")
     if ptype == "email" and target:
         local = target.split("@")[0]
         for i, v in enumerate(username_variants(local)):
