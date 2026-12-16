@@ -8,7 +8,7 @@ is not a username. A captured `id` is never a username.
 Nothing in this module contacts the network unless investigate() is called
 without a fake `get`/`api` (the profile source does that once, politely).
 """
-import html as htmlmod, ipaddress, re, urllib.parse
+import html as htmlmod, ipaddress, json, re, urllib.parse, warnings
 from osintlib import GET, SourceError, UA, gh_headers
 
 # Query keys that are trackers, not identity. Dropped before matching and from the canonical URL.
@@ -332,7 +332,61 @@ def _abs_link(base, href):
         return None
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
 
-def extract_html(text, base_url, link_hub=False):
+_GENERIC_LABELS = {
+    "instagram", "facebook", "meta", "tiktok", "linkedin", "x", "twitter", "x/twitter", "youtube", "reddit",
+    "twitch", "telegram", "steam", "github", "gitlab", "login", "log in", "sign up", "signup", "sign in",
+    "log in to instagram", "sign up for instagram", "instagram photos and videos",
+}
+_LOGIN_BITS = ("log in", "log into", "login", "sign up", "sign in", "create an account", "create account", "forgot password", "reset your password")
+
+def junk_label(text, platform=None):
+    """True for a login-wall title or a bare platform name ('Instagram'), not a person's display name."""
+    raw = re.sub(r"\s+", " ", htmlmod.unescape(text or "")).strip(" .•|-–—")
+    if not raw: return True
+    low = raw.lower()
+    names = set(_GENERIC_LABELS)
+    if platform:
+        names.add(platform.lower())
+        names.add(platform.split("/")[0].strip().lower())
+    if low in names: return True
+    if any(bit in low for bit in _LOGIN_BITS) and (len(low) < 80 or low in names): return True
+    if any(low.startswith(p + " ") or low.endswith(" " + p) for p in ("instagram", "facebook", "tiktok", "linkedin", "youtube", "reddit", "twitter")) and len(low.split()) <= 4 and any(bit in low for bit in _LOGIN_BITS + ("photos and videos",)):
+        return True
+    return False
+
+def _json_string(blob):
+    try: return json.loads('"' + blob + '"')
+    except Exception: return None
+
+def embedded_profile(text):
+    """Name and bio from public JSON-LD or an embedded profile object. No login, no private API."""
+    found = {}
+    for match in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', text or "", re.I | re.S):
+        raw = htmlmod.unescape(match.group(1)).strip()
+        try: data = json.loads(raw)
+        except Exception: continue
+        nodes = data if isinstance(data, list) else [data]
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list): nodes = data["@graph"]
+        for node in nodes:
+            if not isinstance(node, dict): continue
+            name, desc = node.get("name"), node.get("description")
+            if isinstance(name, str) and name.strip() and not found.get("display_name"): found["display_name"] = name.strip()
+            if isinstance(desc, str) and desc.strip() and not found.get("bio"): found["bio"] = desc.strip()
+    for key, field in (("full_name", "display_name"), ("fullName", "display_name"), ("biography", "bio")):
+        match = re.search(rf'"{key}"\s*:\s*"((?:\\.|[^"\\]){{0,400}})"', text or "")
+        if not match or found.get(field): continue
+        value = _json_string(match.group(1))
+        if isinstance(value, str) and value.strip(): found[field] = value.strip()
+    return found
+
+def _name_from_og(desc):
+    """Instagram-style public description: '... from Ada Lovelace (@handle)'."""
+    match = re.search(r"\bfrom\s+(.{2,80}?)\s+\(@[^)]+\)", desc or "")
+    if not match: return None
+    name = match.group(1).strip(" .")
+    return None if junk_label(name) else name
+
+def extract_html(text, base_url, link_hub=False, platform=None):
     """Title, description, avatar and links from a public HTML page. Does not walk the whole document for addresses."""
     text = text or ""
     meta = {}
@@ -384,8 +438,25 @@ def extract_html(text, base_url, link_hub=False):
     for match in EMAIL_RE.findall(" ".join(links)):
         if match.lower() not in {e.lower() for e in emails}:
             emails.append(match)
-    return {"display_name": htmlmod.unescape(TAG_RE.sub("", title)).strip() or None, "bio": htmlmod.unescape(TAG_RE.sub("", bio)).strip() or None,
-            "avatar_url": image or None, "emails": emails, "phones": phones, "outbound_links": links}
+    title = htmlmod.unescape(TAG_RE.sub("", title)).strip()
+    bio = htmlmod.unescape(TAG_RE.sub("", bio)).strip()
+    embedded = embedded_profile(text)
+    og_name = _name_from_og(bio)
+    display = None
+    for cand in (embedded.get("display_name"), og_name, title):
+        if cand and not junk_label(cand, platform):
+            display = cand
+            break
+    bio_out = None
+    for cand in (embedded.get("bio"), bio):
+        if cand and not junk_label(cand, platform):
+            bio_out = cand
+            break
+    wall = bool(title or bio) and not display and not bio_out and (junk_label(title, platform) or junk_label(bio, platform))
+    if wall:
+        emails, phones, links, image = [], [], [], ""
+    return {"display_name": display, "bio": bio_out, "avatar_url": image or None, "emails": emails, "phones": phones,
+            "outbound_links": links, "login_wall": wall}
 
 def _merge_api(rec, api):
     if not api:
@@ -424,8 +495,8 @@ def to_result(parsed, html_meta=None, api=None, page_error=None):
         "numeric_id": parsed.get("numeric_id"),
         "channel_id": parsed.get("channel_id"),
         "opaque_id": parsed.get("opaque_id"),
-        "display_name": parsed.get("display_name") or html_meta.get("display_name"),
-        "bio": html_meta.get("bio"),
+        "display_name": None if junk_label(parsed.get("display_name") or html_meta.get("display_name"), parsed.get("platform")) else (parsed.get("display_name") or html_meta.get("display_name")),
+        "bio": None if junk_label(html_meta.get("bio"), parsed.get("platform")) else html_meta.get("bio"),
         "avatar_url": html_meta.get("avatar_url"),
         "website": None,
         "location": None,
@@ -433,7 +504,7 @@ def to_result(parsed, html_meta=None, api=None, page_error=None):
         "phones": list(html_meta.get("phones") or []),
         "outbound_links": list(html_meta.get("outbound_links") or []),
         "link_hub": bool(parsed.get("link_hub")),
-        "login_wall": bool(parsed.get("login_wall")),
+        "login_wall": bool(parsed.get("login_wall") or html_meta.get("login_wall")),
         "page_error": page_error,
     }
     _merge_api(rec, api)
@@ -573,12 +644,25 @@ def default_api(parsed):
         return None
     return None
 
+def decode_bytes(raw, encoding="utf-8"):
+    """Decode a response body. Bad or undeclared charsets fall back to UTF-8 with replacement, without a warning."""
+    if isinstance(raw, str): return raw
+    enc = (encoding or "utf-8").strip().strip('"\'').lower() or "utf-8"
+    if enc in {"utf8", "utf-8"}: enc = "utf-8"
+    def once(name):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="(?i).*could not be decoded.*")
+            return raw.decode(name, errors="replace")
+    try: return once(enc)
+    except LookupError: return once("utf-8")
+
 def default_get(url):
     """One GET, no redirect following, capped body. User-Agent is the same browser UA as the rest of the tool."""
     import requests
     if not public_http_url(url):
         raise ValueError("refusing non-public URL")
-    response = requests.get(url, allow_redirects=False, timeout=FETCH_TIMEOUT, stream=True, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"})
+    response = requests.get(url, allow_redirects=False, timeout=FETCH_TIMEOUT, stream=True,
+                            headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", "Accept-Encoding": "gzip, deflate"})
     try:
         raw = b""
         for chunk in response.iter_content(65536):
@@ -587,12 +671,9 @@ def default_get(url):
             raw += chunk
             if len(raw) >= MAX_BYTES:
                 break
-        charset = "utf-8"
         ctype = response.headers.get("Content-Type", "")
-        match = re.search(r"charset=([\w.-]+)", ctype, re.I)
-        if match:
-            charset = match.group(1)
-        text = raw.decode(charset, errors="replace")
+        match = re.search(r"charset=\s*[\"']?([\w.-]+)", ctype, re.I)
+        text = decode_bytes(raw, match.group(1) if match else "utf-8")
         if "html" not in ctype.lower() and not text.lstrip().startswith("<"):
             if "json" not in ctype.lower() and "text" not in ctype.lower():
                 text = ""
@@ -636,7 +717,9 @@ def investigate(url, get=None, api=None):
         ctype = (fetched.get("content_type") or "").lower()
         body = fetched.get("text") or ""
         if "html" in ctype or body.lstrip().startswith("<"):
-            html_meta = extract_html(body, fetched["final_url"], link_hub=bool(final.get("link_hub")))
+            html_meta = extract_html(body, fetched["final_url"], link_hub=bool(final.get("link_hub")), platform=final.get("platform"))
+            if html_meta.get("login_wall"):
+                final["login_wall"] = True
         if fetched["status"] >= 400 and not html_meta:
             page_error = f"HTTP {fetched['status']}"
     except Exception as exc:

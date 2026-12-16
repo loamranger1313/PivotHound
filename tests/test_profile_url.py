@@ -229,6 +229,75 @@ class PivotAndGraphTests(unittest.TestCase):
         self.assertFalse(any(n["type"] == "username" and n["value"] == STEAM64 for n in gr3["nodes"]))
         self.assertTrue(any(n["type"] == "account" and STEAM64 in n["label"] for n in gr3["nodes"]))
 
+    def test_login_wall_drops_generic_title_and_keeps_real_metadata(self):
+        wall = U.extract_html(
+            "<html><head><title>Instagram</title>"
+            '<meta property="og:title" content="Instagram">'
+            '<meta property="og:description" content="Log in to Instagram">'
+            '<a rel="me" href="https://evil.example/login">x</a></head></html>',
+            "https://www.instagram.com/ahenderson12", platform="Instagram")
+        self.assertTrue(wall["login_wall"])
+        self.assertIsNone(wall["display_name"])
+        self.assertIsNone(wall["bio"])
+        self.assertEqual(wall["outbound_links"], [])
+        self.assertEqual(wall["emails"], [])
+        real = U.extract_html(
+            "<html><head><title>Instagram</title>"
+            '<meta property="og:description" content="12 Followers, 3 Following, 1 Post - See Instagram photos and videos from Ada Lovelace (@ahenderson12)">'
+            '<script type="application/ld+json">{"@type":"Person","name":"Ada Lovelace","description":"public bio"}</script>'
+            "</head></html>",
+            "https://www.instagram.com/ahenderson12", platform="Instagram")
+        self.assertFalse(real["login_wall"])
+        self.assertEqual(real["display_name"], "Ada Lovelace")
+        self.assertEqual(real["bio"], "public bio")
+        def get(url):
+            return 200, {"Content-Type": "text/html; charset=utf-8"}, "<title>Instagram</title><meta property=\"og:description\" content=\"Log in to Instagram\">"
+        rec = U.investigate("http://instagram.com/ahenderson12", get=get, api=lambda parsed: None)
+        self.assertEqual(rec["username"], "ahenderson12")
+        self.assertTrue(rec["login_wall"])
+        self.assertIsNone(rec["display_name"])
+        self.assertIsNone(rec["bio"])
+
+    def test_profile_urls_are_not_personal_domains(self):
+        url = "https://www.duolingo.com/profile/ahenderson12"
+        maigret = {"found": [{"site": "Duolingo", "profile": url, "extra": {"username": "ahenderson12", "url": url}}]}
+        hits = {"hits": [{"site": "Duolingo", "profile": url, "seen_by": ["maigret"], "extra": {"url": url}, "confidence": "confirmed"}]}
+        found = P.extract({"maigret": maigret, "username_hits": hits}, ptype="username", needles=["ahenderson12"])
+        self.assertNotIn(("domain", "duolingo.com"), found)
+        self.assertFalse(any(k[0] == "domain" and "duolingo" in k[1] for k in found), found)
+        own = P.extract({"profile_page": {"website": "https://lovelace.dev", "username": "ahenderson12"}}, ptype="username", needles=["ahenderson12"])
+        self.assertIn(("domain", "lovelace.dev"), own)
+        self.assertGreaterEqual(own[("domain", "lovelace.dev")]["conf"], 60)
+        gh = P.extract({"profile_page": {"website": "https://github.com/ahenderson12"}}, ptype="username", needles=["ahenderson12"])
+        self.assertNotIn(("domain", "github.com"), gh)
+
+    def test_search_snippet_emails_stay_below_the_pivot_threshold(self):
+        snippet = {"organic_results": [{"title": "Staff directory", "link": "https://schools.nyc.gov/staff",
+                    "snippet": "ahenderson12@ rhenderson7@schools.nyc.gov and ahenderson12@schools.nyc.gov near ahenderson12"}]}
+        found = P.extract({"serpapi_web": snippet}, ptype="username", needles=["ahenderson12"])
+        emails = {k[1]: e for k, e in found.items() if k[0] == "email"}
+        self.assertFalse(any(addr.endswith("@") or "." not in addr.split("@", 1)[-1] for addr in emails))
+        self.assertIn("rhenderson7@schools.nyc.gov", emails)
+        self.assertLess(emails["rhenderson7@schools.nyc.gov"]["conf"], P.MIN_CONF_DEFAULT)
+        self.assertIn("ahenderson12@schools.nyc.gov", emails)
+        self.assertLess(emails["ahenderson12@schools.nyc.gov"]["conf"], P.MIN_CONF_DEFAULT)
+        both = P.extract({
+            "serpapi_web": snippet,
+            "profile_page": {"bio": "write me at ahenderson12@schools.nyc.gov", "username": "ahenderson12"},
+        }, ptype="username", needles=["ahenderson12"])
+        self.assertGreaterEqual(both[("email", "ahenderson12@schools.nyc.gov")]["conf"], P.MIN_CONF_DEFAULT)
+        self.assertLess(both[("email", "rhenderson7@schools.nyc.gov")]["conf"], P.MIN_CONF_DEFAULT)
+
+    def test_decode_bytes_ignores_bad_charset_without_warning(self):
+        import warnings
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            text = U.decode_bytes("caf\u00e9".encode("latin-1"), "not-a-real-charset")
+            noisy = U.decode_bytes(b"ok\xff", "utf-8")
+        self.assertTrue(text)
+        self.assertIn("ok", noisy)
+        self.assertFalse(any("could not be decoded" in str(w.message).lower() for w in caught))
+
     def test_cli_accepts_alias_without_running_a_lookup(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for typ in ("url", "social_profile_url"):
