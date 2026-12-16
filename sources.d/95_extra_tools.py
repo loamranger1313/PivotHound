@@ -156,10 +156,10 @@ def _(c):
             files = [f for f in os.listdir(td) if f.endswith(".json")]; data = {}
             if files:
                 try:
-                    raw = open(os.path.join(td, files[0]), "rb").read()
+                    raw_bytes = open(os.path.join(td, files[0]), "rb").read()
                     with warnings.catch_warnings():
                         warnings.filterwarnings("ignore", message="(?i).*could not be decoded.*")
-                        data = json.loads(raw.decode("utf-8", errors="replace"))
+                        data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 except Exception as e: raise SourceError(f"maigret report unreadable: {e}")
         if not data and not timed:
             raise SourceError("maigret produced no report: " + trunc(out.strip().splitlines()[-1] if out.strip() else f"exit {rc}", 160))
@@ -194,10 +194,10 @@ def _us_run(c, flag, target):
         rows = []
         if os.path.exists(out_json):
             try:
-                raw = open(out_json, "rb").read()
+                raw_bytes = open(out_json, "rb").read()
                 with warnings.catch_warnings():
                     warnings.filterwarnings("ignore", message="(?i).*could not be decoded.*")
-                    rows = json.loads(raw.decode("utf-8", errors="replace"))
+                    rows = json.loads(raw_bytes.decode("utf-8", errors="replace"))
             except Exception as e:
                 if not timed: raise SourceError(f"user-scanner JSON unreadable: {e}")
     if not rows and not timed:
